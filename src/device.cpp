@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <filesystem>
 #include <iomanip>
@@ -432,13 +433,21 @@ std::optional<Response> Device::send_sysinfo(
     }
   };
 
+  // The firmware parses every "load" field as an int and rejects the whole
+  // blob on a fractional one ("Expected an int but was 2.6000000000000001 at
+  // path $.cpu.load"), which freezes the HUD and the temperature its LCD fan
+  // curve runs on. Seen on firmware V1.0.11.
+  auto to_whole = [&](const std::string& s) -> double {
+    return std::round(to_double(s));
+  };
+
   for (const auto& item : data) {
     if (item.label == "CPU Temperature") {
       cpu["temperature"] = picojson::value(to_double(item.value));
     } else if (item.label == "CPU Frequency") {
       cpu["speedAverage"] = picojson::value(to_double(item.value));
     } else if (item.label == "CPU Usage") {
-      cpu["load"] = picojson::value(to_double(item.value));
+      cpu["load"] = picojson::value(to_whole(item.value));
     } else if (item.label == "CPU Voltage") {
       cpu["voltage"] = picojson::value(to_double(item.value));
     } else if (item.label == "GPU Temperature") {
@@ -446,7 +455,7 @@ std::optional<Response> Device::send_sysinfo(
     } else if (item.label == "GPU Frequency") {
       gpu["speed"] = picojson::value(to_double(item.value));
     } else if (item.label == "GPU Usage") {
-      gpu["load"] = picojson::value(to_double(item.value));
+      gpu["load"] = picojson::value(to_whole(item.value));
     } else if (item.label == "GPU Voltage") {
       gpu["voltage"] = picojson::value(to_double(item.value));
     } else if (item.label == "Motherboard Temperature") {
@@ -454,7 +463,7 @@ std::optional<Response> Device::send_sysinfo(
     } else if (item.label == "Memory Frequency") {
       memory["speed"] = picojson::value(to_double(item.value));
     } else if (item.label == "Memory Utilization") {
-      memory["load"] = picojson::value(to_double(item.value));
+      memory["load"] = picojson::value(to_whole(item.value));
     } else if (item.label == "Hard Disk Temperature") {
       disk["temperature"] = picojson::value(to_double(item.value));
     }
