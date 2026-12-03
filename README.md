@@ -109,6 +109,32 @@ Motherboard Temperature, Memory Frequency, Memory Utilization,
 Hard Disk Temperature, Date & Time
 ```
 
+`Date&Time` (the firmware's own spelling) is accepted as an alias for
+`Date & Time`; the unspaced form is what goes on the wire either way.
+
+### The HUD and the LCD fan
+
+Once the cooler has been pushed a CPU temperature, it drives its LCD fan from
+a temperature curve instead of its no-telemetry default speed. So enabling the
+HUD changes the fan: quieter at idle, ramping to full speed at 90 °C.
+
+To keep that safe, whenever the HUD is enabled reed-tpse:
+
+- **Sends the real CPU temperature on every push**, whichever three metrics
+  are displayed. If no CPU temperature can be read (no `k10temp`, `zenpower`
+  or `coretemp` sensor) nothing is pushed and a warning is printed, so the
+  overlay values will not update on such machines.
+- **Stores a complete fan curve on the cooler** on every connect, and puts the
+  fan in Smart Mode. This replaces a Fixed Mode or custom curve set from the
+  vendor app. Firmware V1.0.11 stops the fan from the second-to-last curve
+  point upward (90 °C on the vendor's default curve, 80 °C with no curve
+  stored), so the curve sent is the vendor default with its last two points
+  moved out to 130/140 °C:
+
+  ```
+  [0,10] [30,30] [50,40] [65,55] [80,70] [90,100] [130,100] [140,100]   (°C, duty %)
+  ```
+
 ### Layout options
 
 - `--position Top|Center|Bottom` × `--align Left|Center|Right` → 9 anchor points

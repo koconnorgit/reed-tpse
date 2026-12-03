@@ -26,6 +26,13 @@ std::string get_string(const picojson::value& v, const std::string& key,
   return it->second.get<std::string>();
 }
 
+// The firmware's name for the clock metric has no spaces. The spaced form is
+// only the vendor app's UI string; sent on the wire it is silently dropped
+// (the device still answers 200) and the clock never renders.
+std::string wire_label(const std::string& label) {
+  return label == "Date & Time" ? "Date&Time" : label;
+}
+
 bool has_key(const picojson::value& v, const std::string& key) {
   if (!v.is<picojson::object>()) return false;
   return v.get<picojson::object>().count(key) > 0;
@@ -338,7 +345,7 @@ std::optional<Response> Device::set_screen_config(const ScreenConfig& config) {
 
   picojson::array sysinfo_arr;
   for (const auto& label : config.sysinfo_display) {
-    sysinfo_arr.push_back(picojson::value(label));
+    sysinfo_arr.push_back(picojson::value(wire_label(label)));
   }
 
   picojson::object cfg;
@@ -474,7 +481,7 @@ std::optional<Response> Device::set_sysinfo_display(
     const std::vector<std::string>& labels) {
   picojson::array items;
   for (const auto& l : labels) {
-    items.push_back(picojson::value(l));
+    items.push_back(picojson::value(wire_label(l)));
   }
   picojson::object obj;
   obj["items"] = picojson::value(items);
@@ -496,6 +503,36 @@ std::optional<Response> Device::set_temperature_unit(const std::string& unit) {
   obj["value"] = picojson::value(unit);  // "Celsius" or "Fahrenheit"
   std::string content = picojson::value(obj).serialize();
   return send_command("POST", "temperature", content);
+}
+
+std::optional<Response> Device::set_fan_curve() {
+  // [°C, duty%] points; the firmware interpolates linearly between them
+  // against the last CPU temperature it was pushed.
+  //
+  // This is the vendor's default ("Low Speed") curve up to 100% at 90 °C, with
+  // one change: firmware V1.0.11 never evaluates the final segment — from the
+  // second-to-last point's temperature upward it commands 0% duty and the fan
+  // stops. The vendor's own curve ends [90,100],[100,100], so it stops the fan
+  // at 90 °C. Padding the last two points out to 130/140 °C keeps that dead
+  // zone above any temperature a CPU can report. Measured on a Panorama 360
+  // ARGB, firmware V1.0.11, hardware V1.1.
+  static const int kCurve[8][2] = {{0, 10},  {30, 30},  {50, 40},   {65, 55},
+                                   {80, 70}, {90, 100}, {130, 100}, {140, 100}};
+  picojson::array curve;
+  for (const auto& p : kCurve) {
+    picojson::array point;
+    point.push_back(picojson::value(static_cast<double>(p[0])));
+    point.push_back(picojson::value(static_cast<double>(p[1])));
+    curve.push_back(picojson::value(point));
+  }
+  picojson::object obj;
+  obj["mode"] = picojson::value("Smart Mode");
+  obj["smartMode"] = picojson::value(curve);
+  // Required even in Smart Mode, and must be a number: anything else is
+  // coerced to 0 by the firmware and stops the fan.
+  obj["fixedMode"] = picojson::value(40.0);
+  std::string content = picojson::value(obj).serialize();
+  return send_command("POST", "fanLCDSet", content);
 }
 
 }  // namespace reed

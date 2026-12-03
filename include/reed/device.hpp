@@ -77,6 +77,12 @@ class Device {
                                     const std::string& gpu_name);
   std::optional<Response> set_temperature_unit(const std::string& unit);
 
+  // Store a complete Smart Mode fan curve on the device. Must be sent before
+  // telemetry is pushed: once the cooler has been given a CPU temperature it
+  // drives the LCD fan from its stored curve, and a device with no curve
+  // stored stops the fan at 0 °C and at 80 °C and above.
+  std::optional<Response> set_fan_curve();
+
  private:
   std::string port_;
   bool verbose_;

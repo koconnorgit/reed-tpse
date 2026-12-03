@@ -97,9 +97,22 @@ std::vector<std::string> split_csv(const std::string& s) {
   return out;
 }
 
-// Build the SysinfoData payload the device expects for the given labels.
-std::vector<reed::SysinfoData> build_sysinfo(
-    const std::vector<std::string>& labels, const reed::SystemMetrics& m) {
+// Labels we collect a value for. Every push carries all of them, whichever
+// metrics the overlay shows: the device takes CPU Temperature from the same
+// blob to drive its LCD fan curve, so it must never be left at zero just
+// because it isn't one of the displayed metrics.
+const std::vector<std::string>& collected_labels() {
+  static const std::vector<std::string> labels = {
+      "CPU Temperature", "CPU Frequency",      "CPU Usage",
+      "GPU Temperature", "GPU Frequency",      "GPU Usage",
+      "GPU Voltage",     "Memory Utilization", "Memory Frequency",
+  };
+  return labels;
+}
+
+// Build the full SysinfoData payload from one sample.
+std::vector<reed::SysinfoData> build_sysinfo(const reed::SystemMetrics& m) {
+  const auto& labels = collected_labels();
   std::vector<reed::SysinfoData> out;
   auto fmt = [](double v, int precision = 0) {
     char buf[32];
@@ -136,16 +149,32 @@ std::vector<reed::SysinfoData> build_sysinfo(
     } else if (label == "Memory Frequency") {
       d.value = fmt(m.memory.frequency_mhz);
       d.unit = "MHz";
-    } else {
-      // Labels we don't yet collect (CPU Voltage, Motherboard Temperature,
-      // Hard Disk Temperature, Date & Time) are still valid for configure —
-      // we send zeros so the overlay slot exists, and Date & Time is
-      // rendered from the device's own clock.
-      d.value = "0";
     }
     out.push_back(d);
   }
+  // Labels we don't yet collect (CPU Voltage, Motherboard Temperature, Hard
+  // Disk Temperature) are still valid for configure and go out as the zeros
+  // send_sysinfo defaults to. Date & Time needs no value: the device renders
+  // it from its own clock.
   return out;
+}
+
+// Push one telemetry sample. Returns false, sending nothing, when the CPU
+// temperature could not be read: the device would evaluate its fan curve at
+// 0 °C and drop the LCD fan to its minimum however hot the CPU really is.
+bool push_sysinfo(reed::Device& device, const reed::SystemMetrics& m) {
+  if (m.cpu.temperature_c <= 0.0) {
+    static bool warned = false;
+    if (!warned) {
+      warned = true;
+      std::cerr << "HUD: CPU temperature is unreadable (no k10temp, zenpower "
+                   "or coretemp sensor); not pushing telemetry, because the "
+                   "cooler would slow its LCD fan to minimum.\n";
+    }
+    return false;
+  }
+  device.send_sysinfo(build_sysinfo(m));
+  return true;
 }
 
 }  // namespace
@@ -435,6 +464,7 @@ static int cmd_daemon_start(const std::string& port, bool foreground,
   if (state->hud.enabled) {
     device->send_spec(state->hud.cpu_name, state->hud.gpu_name);
     device->set_temperature_unit(state->hud.temperature_unit);
+    device->set_fan_curve();
   }
   device->set_screen_config(screen_config);
   device->set_brightness(state->brightness);
@@ -458,6 +488,7 @@ static int cmd_daemon_start(const std::string& port, bool foreground,
     if (state->hud.enabled) {
       dev.send_spec(state->hud.cpu_name, state->hud.gpu_name);
       dev.set_temperature_unit(state->hud.temperature_unit);
+      dev.set_fan_curve();
     }
     dev.set_screen_config(screen_config);
     dev.set_brightness(state->brightness);
@@ -525,8 +556,7 @@ static int cmd_daemon_start(const std::string& port, bool foreground,
       // Gate first push on a successful handshake — otherwise startup issues
       // surface as "HUD shows zeros" instead of "device didn't respond".
       if (first_handshake_ok && device->is_connected()) {
-        auto metrics = monitor.sample();
-        device->send_sysinfo(build_sysinfo(state->hud.metrics, metrics));
+        push_sysinfo(*device, monitor.sample());
       }
     }
   }
@@ -619,6 +649,10 @@ static int cmd_hud(const std::string& port, const std::vector<std::string>& args
     };
     if (a == "--metrics") {
       h.metrics = split_csv(next("--metrics"));
+      // Accept the firmware's own spelling of the clock label too.
+      for (auto& m : h.metrics) {
+        if (m == "Date&Time") m = "Date & Time";
+      }
       metrics_provided = true;
     } else if (a == "--position") {
       h.position = next("--position");
@@ -715,6 +749,7 @@ static int cmd_hud(const std::string& port, const std::vector<std::string>& args
     if (device.connect() && device.handshake()) {
       device.send_spec(h.cpu_name, h.gpu_name);
       device.set_temperature_unit(h.temperature_unit);
+      device.set_fan_curve();
 
       reed::ScreenConfig cfg;
       cfg.media = state.media;
@@ -732,8 +767,7 @@ static int cmd_hud(const std::string& port, const std::vector<std::string>& args
       // immediately instead of waiting for the daemon to tick.
       reed::SystemMonitor mon;
       mon.sample();  // first sample primes CPU usage delta
-      auto metrics = mon.sample();
-      device.send_sysinfo(build_sysinfo(h.metrics, metrics));
+      push_sysinfo(device, mon.sample());
     } else {
       std::cerr << "Warning: could not apply HUD live (device not reachable). "
                    "State saved; daemon will apply on next start.\n";
